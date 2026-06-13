@@ -655,3 +655,221 @@ def test_ini_session_timeout(pytester):
     result = pytester.runpytest_subprocess()
     result.stdout.fnmatch_lines(["*!! session-timeout: 1.0 sec exceeded !!!*"])
     result.assert_outcomes(passed=1)
+
+
+# --- Tests for timeout_timer error handling paths ---
+
+
+def test_timeout_timer_without_capture(pytester):
+    """Timeout timer should still produce output when capturemanager is absent."""
+    pytester.makepyfile(
+        """
+        import time
+
+        def test_foo():
+            time.sleep(2)
+    """
+    )
+    result = pytester.runpytest_subprocess(
+        "--timeout=1", "--timeout-method=thread", "-p", "no:capture"
+    )
+    result.stdout.fnmatch_lines(
+        [
+            "*++ Timeout ++*",
+        ]
+    )
+
+
+def test_timeout_timer_without_caplog(pytester):
+    """Timeout timer should still work when logging plugin is absent."""
+    pytester.makepyfile(
+        """
+        import time
+
+        def test_foo():
+            time.sleep(2)
+    """
+    )
+    result = pytester.runpytest_subprocess(
+        "--timeout=1", "--timeout-method=thread", "-p", "no:logging"
+    )
+    result.stdout.fnmatch_lines(
+        [
+            "*++ Timeout ++*",
+        ]
+    )
+
+
+# --- Tests for disable_debugger_detection from INI ---
+
+
+def test_ini_disable_debugger_detection(pytester):
+    """timeout_disable_debugger_detection=true in ini should be respected."""
+    pytester.makepyfile(
+        """
+        import time
+
+        def test_foo():
+            time.sleep(2)
+    """
+    )
+    pytester.makeini(
+        """
+        [pytest]
+        timeout = 1
+        timeout_disable_debugger_detection = true
+    """
+    )
+    result = pytester.runpytest_subprocess("--timeout-method=thread")
+    result.stdout.fnmatch_lines(["*++ Timeout ++*"])
+
+
+# --- Tests for session_timeout + individual timeout interaction ---
+
+
+def test_session_timeout_with_individual_timeout(pytester):
+    """Per-test timeout should fire correctly while session timeout is also active."""
+    pytester.makepyfile(
+        """
+        import time, pytest
+
+        @pytest.mark.timeout(1)
+        def test_slow():
+            time.sleep(2)
+
+        def test_fast():
+            pass
+    """
+    )
+    result = pytester.runpytest_subprocess(
+        "--session-timeout=10", "--timeout-method=thread"
+    )
+    # Per-test timeout should fire, not session timeout
+    result.stdout.fnmatch_lines(["*++ Timeout ++*"])
+    assert "session-timeout" not in result.stdout.str()
+
+
+def test_session_timeout_only_no_individual(pytester):
+    """Session timeout should work when no individual timeout is set."""
+    pytester.makepyfile(
+        """
+        import time
+
+        def test_one():
+            time.sleep(2)
+
+        def test_two():
+            time.sleep(2)
+    """
+    )
+    result = pytester.runpytest_subprocess("--session-timeout=1")
+    result.stdout.fnmatch_lines(["*!! session-timeout: 1.0 sec exceeded !!!*"])
+    result.assert_outcomes(passed=1)
+
+
+# --- Tests for Settings namedtuple ---
+
+
+def test_settings_fields():
+    """Verify Settings namedtuple field access."""
+    from pytest_timeout import Settings
+
+    s = Settings(
+        timeout=5.0,
+        method="thread",
+        func_only=True,
+        disable_debugger_detection=False,
+    )
+    assert s.timeout == 5.0
+    assert s.method == "thread"
+    assert s.func_only is True
+    assert s.disable_debugger_detection is False
+
+    s_none = Settings(None, None, None, None)
+    assert s_none.timeout is None
+    assert s_none.method is None
+
+
+# --- Tests for validation error paths from INI ---
+
+
+def test_ini_invalid_timeout_value(pytester):
+    """Invalid timeout value in ini should produce a clear error."""
+    pytester.makepyfile("def test_foo(): pass")
+    pytester.makeini(
+        """
+        [pytest]
+        timeout = not_a_number
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    result.stderr.fnmatch_lines(["*ValueError*Invalid timeout*"])
+
+
+def test_ini_invalid_method_value(pytester):
+    """Invalid method in ini should produce a clear error."""
+    pytester.makepyfile("def test_foo(): pass")
+    pytester.makeini(
+        """
+        [pytest]
+        timeout = 1
+        timeout_method = bogus
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    result.stderr.fnmatch_lines(["*ValueError*Invalid method*"])
+
+
+# --- Tests for pyproject.toml [tool.pytest-timeout] configuration ---
+
+
+def test_pyproject_timeout_config(pytester):
+    """Timeout settings should be readable from [tool.pytest-timeout]."""
+    pytester.makepyfile(
+        """
+        import time
+
+        def test_foo():
+            time.sleep(2)
+    """
+    )
+    pytester.makefile(
+        ".toml",
+        pyproject="""
+[tool.pytest-timeout]
+timeout = 1
+method = "thread"
+""",
+    )
+    result = pytester.runpytest_subprocess()
+    result.stdout.fnmatch_lines(["*++ Timeout ++*"])
+
+
+def test_pyproject_timeout_ini_takes_priority(pytester):
+    """INI settings should take priority over [tool.pytest-timeout]."""
+    pytester.makepyfile(
+        """
+        import time
+
+        def test_foo():
+            time.sleep(2)
+    """
+    )
+    pytester.makeini(
+        """
+        [pytest]
+        timeout = 10
+    """
+    )
+    pytester.makefile(
+        ".toml",
+        pyproject="""
+[tool.pytest-timeout]
+timeout = 1
+method = "thread"
+""",
+    )
+    result = pytester.runpytest_subprocess("--timeout-method=thread")
+    # INI timeout of 10 should mean no timeout fires in 2s
+    assert result.ret == 0
+    assert "Timeout" not in result.stdout.str()

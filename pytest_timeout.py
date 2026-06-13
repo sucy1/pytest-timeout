@@ -7,6 +7,9 @@ If the platform supports SIGALRM this is used to raise an exception in
 the test, otherwise os._exit(1) is used.
 """
 
+from __future__ import annotations
+
+import contextlib
 import inspect
 import os
 import signal
@@ -15,12 +18,18 @@ import threading
 import time
 import traceback
 from collections import namedtuple
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import pytest
+
+if TYPE_CHECKING:
+    from _pytest._io import TerminalWriter
 
 __all__ = ("Settings", "is_debugging")
 SESSION_TIMEOUT_KEY = pytest.StashKey[float]()
 SESSION_EXPIRE_KEY = pytest.StashKey[float]()
+_PYPROJECT_CONFIG_KEY = pytest.StashKey[dict]()
 PYTEST_FAILURE_MESSAGE = "Timeout (>%ss) from pytest-timeout."
 
 HAVE_SIGALRM = hasattr(signal, "SIGALRM")
@@ -55,6 +64,7 @@ KNOWN_DEBUGGING_MODULES = {"pydevd", "bdb", "pydevd_frame_evaluator"}
 Settings = namedtuple(
     "Settings", ["timeout", "method", "func_only", "disable_debugger_detection"]
 )
+_NOTSET = object()
 
 
 @pytest.hookimpl
@@ -163,6 +173,13 @@ def pytest_configure(config):
         ini = config.getini("session_timeout")
         if ini:
             timeout = _validate_timeout(config.getini("session_timeout"), "config file")
+    if timeout is None:
+        pyproject_config = _get_pyproject_config(config)
+        if "session_timeout" in pyproject_config:
+            timeout = _validate_timeout(
+                pyproject_config["session_timeout"],
+                "pyproject.toml [tool.pytest-timeout]",
+            )
     if timeout is not None:
         expire_time = time.time() + timeout
     else:
@@ -170,6 +187,22 @@ def pytest_configure(config):
         timeout = 0
     config.stash[SESSION_TIMEOUT_KEY] = timeout
     config.stash[SESSION_EXPIRE_KEY] = expire_time
+
+
+@contextlib.contextmanager
+def _timeout_scope(item: pytest.Item, func_only_value: bool):
+    """Set and cancel timeout around a yield, conditional on func_only matching."""
+    hooks = item.config.pluginmanager.hook
+    settings = _get_item_settings(item)
+    is_timeout = settings.timeout is not None and settings.timeout > 0
+    should_apply = is_timeout and settings.func_only is func_only_value
+    if should_apply:
+        hooks.pytest_timeout_set_timer(item=item, settings=settings)
+    try:
+        yield
+    finally:
+        if should_apply:
+            hooks.pytest_timeout_cancel_timer(item=item)
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -180,14 +213,8 @@ def pytest_runtest_protocol(item):
     teardown, then this hook installs the timeout. Otherwise
     pytest_runtest_call is used.
     """
-    hooks = item.config.pluginmanager.hook
-    settings = _get_item_settings(item)
-    is_timeout = settings.timeout is not None and settings.timeout > 0
-    if is_timeout and settings.func_only is False:
-        hooks.pytest_timeout_set_timer(item=item, settings=settings)
-    yield
-    if is_timeout and settings.func_only is False:
-        hooks.pytest_timeout_cancel_timer(item=item)
+    with _timeout_scope(item, func_only_value=False):
+        yield
 
     #  check session timeout
     expire_time = item.session.config.stash[SESSION_EXPIRE_KEY]
@@ -203,14 +230,8 @@ def pytest_runtest_call(item):
     If the timeout is set on only the test function this hook installs
     the timeout, otherwise pytest_runtest_protocol is used.
     """
-    hooks = item.config.pluginmanager.hook
-    settings = _get_item_settings(item)
-    is_timeout = settings.timeout is not None and settings.timeout > 0
-    if is_timeout and settings.func_only is True:
-        hooks.pytest_timeout_set_timer(item=item, settings=settings)
-    yield
-    if is_timeout and settings.func_only is True:
-        hooks.pytest_timeout_cancel_timer(item=item)
+    with _timeout_scope(item, func_only_value=True):
+        yield
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -254,7 +275,7 @@ def pytest_enter_pdb():
     SUPPRESS_TIMEOUT = True
 
 
-def is_debugging(trace_func=None):
+def is_debugging(trace_func: Callable | None = None) -> bool:
     """Detect if a debugging session is in progress.
 
     This looks at both pytest's builtin pdb support as well as
@@ -265,7 +286,7 @@ def is_debugging(trace_func=None):
 
      1. Examines the trace function to see if the module it originates
         from is in KNOWN_DEBUGGING_MODULES.
-     2. Check is SUPPRESS_TIMEOUT is set to True.
+     2. Check if SUPPRESS_TIMEOUT is set to True.
 
     :param trace_func: the current trace function, if not given will use
         sys.gettrace(). Used to unit-test this function.
@@ -345,43 +366,109 @@ def pytest_timeout_cancel_timer(item):
     return True
 
 
-def get_env_settings(config):
+def _get_pyproject_config(config: pytest.Config) -> dict:
+    """Read [tool.pytest-timeout] from pyproject.toml, cached in config stash."""
+    if _PYPROJECT_CONFIG_KEY in config.stash:
+        return config.stash[_PYPROJECT_CONFIG_KEY]
+    result: dict = {}
+    pyproject_path = config.rootpath / "pyproject.toml"
+    if pyproject_path.is_file():
+        try:
+            import tomllib
+        except ImportError:
+            try:
+                import tomli as tomllib  # type: ignore[no-redef]
+            except ImportError:
+                config.stash[_PYPROJECT_CONFIG_KEY] = result
+                return result
+        try:
+            with open(pyproject_path, "rb") as f:
+                data = tomllib.load(f)
+            result = data.get("tool", {}).get("pytest-timeout", {})
+        except (OSError, ValueError):
+            pass
+    config.stash[_PYPROJECT_CONFIG_KEY] = result
+    return result
+
+
+def _resolve_setting(
+    config: pytest.Config,
+    cli_key: str | None,
+    env_key: str | None,
+    ini_key: str | None,
+    validator: Callable,
+    default: Any = None,
+    pyproject_key: str | None = None,
+) -> Any:
+    """Resolve a setting: CLI > env > ini > pyproject.toml > default."""
+    if cli_key is not None:
+        value = config.getvalue(cli_key)
+        if value is not None:
+            return value
+    if env_key is not None:
+        env_val = os.environ.get(env_key)
+        if env_val is not None:
+            return validator(env_val, f"{env_key} environment variable")
+    if ini_key is not None:
+        ini_val = config.getini(ini_key)
+        if ini_val:
+            return validator(ini_val, "config file")
+    if pyproject_key is not None:
+        pyproject_config = _get_pyproject_config(config)
+        if pyproject_key in pyproject_config:
+            return validator(
+                pyproject_config[pyproject_key],
+                "pyproject.toml [tool.pytest-timeout]",
+            )
+    return default
+
+
+def get_env_settings(config: pytest.Config) -> Settings:
     """Return the configured timeout settings.
 
-    This looks up the settings in the environment and config file.
+    This looks up the settings in the environment, config file,
+    and pyproject.toml [tool.pytest-timeout] section.
     """
-    timeout = config.getvalue("timeout")
-    if timeout is None:
-        timeout = _validate_timeout(
-            os.environ.get("PYTEST_TIMEOUT"), "PYTEST_TIMEOUT environment variable"
-        )
-    if timeout is None:
-        ini = config.getini("timeout")
-        if ini:
-            timeout = _validate_timeout(ini, "config file")
-
-    method = config.getvalue("timeout_method")
-    if method is None:
-        ini = config.getini("timeout_method")
-        if ini:
-            method = _validate_method(ini, "config file")
-    if method is None:
-        method = DEFAULT_METHOD
-
+    timeout = _resolve_setting(
+        config,
+        "timeout",
+        "PYTEST_TIMEOUT",
+        "timeout",
+        _validate_timeout,
+        pyproject_key="timeout",
+    )
+    method = _resolve_setting(
+        config,
+        "timeout_method",
+        None,
+        "timeout_method",
+        _validate_method,
+        DEFAULT_METHOD,
+        pyproject_key="method",
+    )
     func_only = config.getini("timeout_func_only")
-
-    disable_debugger_detection = config.getvalue("timeout_disable_debugger_detection")
-    if disable_debugger_detection is None:
-        ini = config.getini("timeout_disable_debugger_detection")
-        if ini:
-            disable_debugger_detection = _validate_disable_debugger_detection(
-                ini, "config file"
+    if not func_only:
+        pyproject_config = _get_pyproject_config(config)
+        if "func_only" in pyproject_config:
+            func_only = _validate_func_only(
+                pyproject_config["func_only"],
+                "pyproject.toml [tool.pytest-timeout]",
             )
-
+    disable_debugger_detection = _resolve_setting(
+        config,
+        "timeout_disable_debugger_detection",
+        None,
+        "timeout_disable_debugger_detection",
+        _validate_disable_debugger_detection,
+        pyproject_key="disable_debugger_detection",
+    )
     return Settings(timeout, method, func_only, disable_debugger_detection)
 
 
-def _get_item_settings(item, marker=None):
+def _get_item_settings(
+    item: pytest.Item,
+    marker: pytest.Mark | None = None,
+) -> Settings:
     """Return (timeout, method) for an item."""
     timeout = method = func_only = disable_debugger_detection = None
     if not marker:
@@ -405,7 +492,7 @@ def _get_item_settings(item, marker=None):
     return Settings(timeout, method, func_only, disable_debugger_detection)
 
 
-def _parse_marker(marker):
+def _parse_marker(marker: pytest.Mark) -> Settings:
     """Return (timeout, method) tuple from marker.
 
     Either could be None.  The values are not interpreted, so
@@ -413,7 +500,7 @@ def _parse_marker(marker):
     """
     if not marker.args and not marker.kwargs:
         raise TypeError("Timeout marker must have at least one argument")
-    timeout = method = func_only = NOTSET = object()  # noqa: N806
+    timeout = method = func_only = _NOTSET
     for kw, val in marker.kwargs.items():
         if kw == "timeout":
             timeout = val
@@ -424,26 +511,26 @@ def _parse_marker(marker):
         else:
             msg = f"Invalid keyword argument for timeout marker: {kw}"
             raise TypeError(msg)
-    if len(marker.args) >= 1 and timeout is not NOTSET:
+    if len(marker.args) >= 1 and timeout is not _NOTSET:
         raise TypeError("Multiple values for timeout argument of timeout marker")
     if len(marker.args) >= 1:
         timeout = marker.args[0]
-    if len(marker.args) >= 2 and method is not NOTSET:
+    if len(marker.args) >= 2 and method is not _NOTSET:
         raise TypeError("Multiple values for method argument of timeout marker")
     if len(marker.args) >= 2:
         method = marker.args[1]
     if len(marker.args) > 2:
         raise TypeError("Too many arguments for timeout marker")
-    if timeout is NOTSET:
+    if timeout is _NOTSET:
         timeout = None
-    if method is NOTSET:
+    if method is _NOTSET:
         method = None
-    if func_only is NOTSET:
+    if func_only is _NOTSET:
         func_only = None
     return Settings(timeout, method, func_only, None)
 
 
-def _validate_timeout(timeout, where):
+def _validate_timeout(timeout: str | float | None, where: str) -> float | None:
     if timeout is None:
         return None
     try:
@@ -452,7 +539,7 @@ def _validate_timeout(timeout, where):
         raise ValueError(f"Invalid timeout {timeout} from {where}") from err
 
 
-def _validate_method(method, where):
+def _validate_method(method: str | None, where: str) -> str | None:
     if method is None:
         return None
     if method not in ["signal", "thread"]:
@@ -461,7 +548,7 @@ def _validate_method(method, where):
     return method
 
 
-def _validate_func_only(func_only, where):
+def _validate_func_only(func_only: bool | None, where: str) -> bool | None:
     if func_only is None:
         return None
     if not isinstance(func_only, bool):
@@ -470,7 +557,10 @@ def _validate_func_only(func_only, where):
     return func_only
 
 
-def _validate_disable_debugger_detection(disable_debugger_detection, where):
+def _validate_disable_debugger_detection(
+    disable_debugger_detection: bool | None,
+    where: str,
+) -> bool | None:
     if disable_debugger_detection is None:
         return None
     if not isinstance(disable_debugger_detection, bool):
@@ -481,7 +571,7 @@ def _validate_disable_debugger_detection(disable_debugger_detection, where):
     return disable_debugger_detection
 
 
-def timeout_sigalrm(item, settings):
+def timeout_sigalrm(item: pytest.Item, settings: Settings) -> None:
     """Dump stack of threads and raise an exception.
 
     This will output the stacks of any threads other than the
@@ -501,7 +591,39 @@ def timeout_sigalrm(item, settings):
     pytest.fail(PYTEST_FAILURE_MESSAGE % settings.timeout)
 
 
-def timeout_timer(item, settings):
+def _suspend_capture(item: pytest.Item) -> tuple[str | None, str | None]:
+    """Suspend global capture and return captured stdout/stderr."""
+    try:
+        capman = item.config.pluginmanager.getplugin("capturemanager")
+        if capman:
+            capman.suspend_global_capture(item)
+            return capman.read_global_capture()
+    except (AttributeError, TypeError, ValueError):
+        traceback.print_exc()
+    return None, None
+
+
+def _write_captured_log(item: pytest.Item, terminal: TerminalWriter) -> None:
+    """Write captured log output to terminal if available."""
+    caplog = item.config.pluginmanager.getplugin("_capturelog")
+    if caplog and hasattr(item, "capturelog_handler"):
+        log = item.capturelog_handler.stream.getvalue()
+        if log:
+            terminal.sep("~", title="Captured log")
+            terminal.write(log)
+
+
+def _safe_flush(terminal: TerminalWriter) -> None:
+    """Flush terminal and standard streams, ignoring I/O errors."""
+    try:
+        terminal.flush()
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+def timeout_timer(item: pytest.Item, settings: Settings) -> NoReturn:
     """Dump stack of threads and call os._exit().
 
     This disables the capturemanager and dumps stdout and stderr.
@@ -511,19 +633,9 @@ def timeout_timer(item, settings):
         return
     terminal = item.config.get_terminal_writer()
     try:
-        capman = item.config.pluginmanager.getplugin("capturemanager")
-        if capman:
-            capman.suspend_global_capture(item)
-            stdout, stderr = capman.read_global_capture()
-        else:
-            stdout, stderr = None, None
+        stdout, stderr = _suspend_capture(item)
         terminal.sep("+", title="Timeout")
-        caplog = item.config.pluginmanager.getplugin("_capturelog")
-        if caplog and hasattr(item, "capturelog_handler"):
-            log = item.capturelog_handler.stream.getvalue()
-            if log:
-                terminal.sep("~", title="Captured log")
-                terminal.write(log)
+        _write_captured_log(item, terminal)
         if stdout:
             terminal.sep("~", title="Captured stdout")
             terminal.write(stdout)
@@ -532,16 +644,17 @@ def timeout_timer(item, settings):
             terminal.write(stderr)
         dump_stacks(terminal)
         terminal.sep("+", title="Timeout")
+    except OSError:
+        traceback.print_exc()
     except Exception:
+        # Last-resort safety net: os._exit below MUST execute
         traceback.print_exc()
     finally:
-        terminal.flush()
-        sys.stdout.flush()
-        sys.stderr.flush()
+        _safe_flush(terminal)
         os._exit(1)
 
 
-def dump_stacks(terminal):
+def dump_stacks(terminal: TerminalWriter) -> None:
     """Dump the stacks of all threads except the current thread."""
     current_ident = threading.current_thread().ident
     for thread_ident, frame in sys._current_frames().items():
