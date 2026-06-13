@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os.path
 import signal
 import sys
@@ -6,7 +8,7 @@ import time
 import pexpect
 import pytest
 
-from pytest_timeout import PYTEST_FAILURE_MESSAGE
+from pytest_timeout import PYTEST_FAILURE_MESSAGE, _validate_field
 
 MATCH_FAILURE_MESSAGE = f"*Failed: {PYTEST_FAILURE_MESSAGE}*"
 pytest_plugins = "pytester"
@@ -18,8 +20,28 @@ have_spawn = pytest.mark.skipif(
     not hasattr(pexpect, "spawn"), reason="pexpect does not have spawn"
 )
 
+DEBUGGER_PARAMS = pytest.mark.parametrize(
+    ("debugging_module", "debugging_set_trace"),
+    [
+        ("pdb", "set_trace()"),
+        pytest.param(
+            "ipdb",
+            "set_trace()",
+            marks=pytest.mark.xfail(
+                reason="waiting on https://github.com/pytest-dev/pytest/pull/7207"
+                " to allow proper testing"
+            ),
+        ),
+        pytest.param(
+            "pydevd",
+            "settrace(port=4678)",
+            marks=pytest.mark.xfail(reason="in need of way to setup pydevd server"),
+        ),
+    ],
+)
 
-def test_header(pytester):
+
+def test_header(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         def test_x(): pass
@@ -37,7 +59,7 @@ def test_header(pytester):
 
 
 @have_sigalrm
-def test_sigalrm(pytester):
+def test_sigalrm(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time
@@ -50,7 +72,7 @@ def test_sigalrm(pytester):
     result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "1.0"])
 
 
-def test_thread(pytester):
+def test_thread(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time
@@ -74,7 +96,7 @@ def test_thread(pytester):
 @pytest.mark.skipif(
     hasattr(sys, "pypy_version_info"), reason="pypy coverage seems broken currently"
 )
-def test_cov(pytester):
+def test_cov(pytester: pytest.Pytester) -> None:
     # This test requires pytest-cov
     pytest.importorskip("pytest_cov")
     pytester.makepyfile(
@@ -99,7 +121,10 @@ def test_cov(pytester):
     assert "++ Timeout ++" in result.stdout.lines[-1]
 
 
-def test_timeout_env(pytester, monkeypatch):
+def test_timeout_env(
+    pytester: pytest.Pytester,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pytester.makepyfile(
         """
         import time
@@ -113,27 +138,9 @@ def test_timeout_env(pytester, monkeypatch):
     assert result.ret > 0
 
 
-# @pytest.mark.parametrize('meth', [have_sigalrm('signal'), 'thread'])
-# def test_func_fix(meth, pytester):
-#     pytester.makepyfile("""
-#         import time, pytest
-
-#         @pytest.fixture(scope='function')
-#         def fix():
-#             time.sleep(2)
-
-#         def test_foo(fix):
-#             pass
-#     """)
-#     result = pytester.runpytest_subprocess('--timeout=1',
-#                                '--timeout-method={0}'.format(meth))
-#     assert result.ret > 0
-#     assert 'Timeout' in result.stdout.str() + result.stderr.str()
-
-
 @pytest.mark.parametrize("meth", [pytest.param("signal", marks=have_sigalrm), "thread"])
 @pytest.mark.parametrize("scope", ["function", "class", "module", "session"])
-def test_fix_setup(meth, scope, pytester):
+def test_fix_setup(meth: str, scope: str, pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         f"""
         import time, pytest
@@ -153,7 +160,7 @@ def test_fix_setup(meth, scope, pytester):
     assert "Timeout" in result.stdout.str() + result.stderr.str()
 
 
-def test_fix_setup_func_only(pytester):
+def test_fix_setup_func_only(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -176,7 +183,7 @@ def test_fix_setup_func_only(pytester):
 
 @pytest.mark.parametrize("meth", [pytest.param("signal", marks=have_sigalrm), "thread"])
 @pytest.mark.parametrize("scope", ["function", "class", "module", "session"])
-def test_fix_finalizer(meth, scope, pytester):
+def test_fix_finalizer(meth: str, scope: str, pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -202,7 +209,7 @@ def test_fix_finalizer(meth, scope, pytester):
     assert "Timeout" in result.stdout.str() + result.stderr.str()
 
 
-def test_fix_finalizer_func_only(pytester):
+def test_fix_finalizer_func_only(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -228,7 +235,7 @@ def test_fix_finalizer_func_only(pytester):
 
 
 @have_sigalrm
-def test_timeout_mark_sigalrm(pytester):
+def test_timeout_mark_sigalrm(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -243,7 +250,7 @@ def test_timeout_mark_sigalrm(pytester):
     result.stdout.fnmatch_lines([MATCH_FAILURE_MESSAGE % "1.0"])
 
 
-def test_timeout_mark_timer(pytester):
+def test_timeout_mark_timer(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -257,7 +264,7 @@ def test_timeout_mark_timer(pytester):
     result.stdout.fnmatch_lines(["*++ Timeout ++*"])
 
 
-def test_timeout_mark_non_int(pytester):
+def test_timeout_mark_non_int(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
      import time, pytest
@@ -271,7 +278,7 @@ def test_timeout_mark_non_int(pytester):
     result.stdout.fnmatch_lines(["*++ Timeout ++*"])
 
 
-def test_timeout_mark_non_number(pytester):
+def test_timeout_mark_non_number(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import pytest
@@ -285,7 +292,7 @@ def test_timeout_mark_non_number(pytester):
     result.stdout.fnmatch_lines(["*ValueError*"])
 
 
-def test_timeout_mark_args(pytester):
+def test_timeout_mark_args(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import pytest
@@ -299,7 +306,7 @@ def test_timeout_mark_args(pytester):
     result.stdout.fnmatch_lines(["*ValueError*"])
 
 
-def test_timeout_mark_method_nokw(pytester):
+def test_timeout_mark_method_nokw(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -313,7 +320,7 @@ def test_timeout_mark_method_nokw(pytester):
     result.stdout.fnmatch_lines(["*+ Timeout +*"])
 
 
-def test_timeout_mark_noargs(pytester):
+def test_timeout_mark_noargs(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import pytest
@@ -327,7 +334,7 @@ def test_timeout_mark_noargs(pytester):
     result.stdout.fnmatch_lines(["*TypeError*"])
 
 
-def test_ini_timeout(pytester):
+def test_ini_timeout(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time
@@ -346,7 +353,7 @@ def test_ini_timeout(pytester):
     assert result.ret
 
 
-def test_ini_timeout_func_only(pytester):
+def test_ini_timeout_func_only(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -369,7 +376,7 @@ def test_ini_timeout_func_only(pytester):
     assert result.ret == 0
 
 
-def test_ini_timeout_func_only_marker_override(pytester):
+def test_ini_timeout_func_only_marker_override(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -393,7 +400,7 @@ def test_ini_timeout_func_only_marker_override(pytester):
     assert result.ret == 0
 
 
-def test_ini_method(pytester):
+def test_ini_method(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time
@@ -413,7 +420,7 @@ def test_ini_method(pytester):
     assert "=== 1 failed in " not in result.outlines[-1]
 
 
-def test_timeout_marker_inheritance(pytester):
+def test_timeout_marker_inheritance(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time, pytest
@@ -434,34 +441,18 @@ def test_timeout_marker_inheritance(pytester):
     assert "Timeout" not in result.stdout.str() + result.stderr.str()
 
 
-def test_marker_help(pytester):
+def test_marker_help(pytester: pytest.Pytester) -> None:
     result = pytester.runpytest_subprocess("--markers")
     result.stdout.fnmatch_lines(["@pytest.mark.timeout(*"])
 
 
-@pytest.mark.parametrize(
-    ("debugging_module", "debugging_set_trace"),
-    [
-        ("pdb", "set_trace()"),
-        pytest.param(
-            "ipdb",
-            "set_trace()",
-            marks=pytest.mark.xfail(
-                reason="waiting on https://github.com/pytest-dev/pytest/pull/7207"
-                " to allow proper testing"
-            ),
-        ),
-        pytest.param(
-            "pydevd",
-            "settrace(port=4678)",
-            marks=pytest.mark.xfail(reason="in need of way to setup pydevd server"),
-        ),
-    ],
-)
+@DEBUGGER_PARAMS
 @have_spawn
 def test_suppresses_timeout_when_debugger_is_entered(
-    pytester, debugging_module, debugging_set_trace
-):
+    pytester: pytest.Pytester,
+    debugging_module: str,
+    debugging_set_trace: str,
+) -> None:
     p1 = pytester.makepyfile(
         f"""
         import pytest, {debugging_module}
@@ -483,29 +474,13 @@ def test_suppresses_timeout_when_debugger_is_entered(
     assert "fail" not in result
 
 
-@pytest.mark.parametrize(
-    ("debugging_module", "debugging_set_trace"),
-    [
-        ("pdb", "set_trace()"),
-        pytest.param(
-            "ipdb",
-            "set_trace()",
-            marks=pytest.mark.xfail(
-                reason="waiting on https://github.com/pytest-dev/pytest/pull/7207"
-                " to allow proper testing"
-            ),
-        ),
-        pytest.param(
-            "pydevd",
-            "settrace(port=4678)",
-            marks=pytest.mark.xfail(reason="in need of way to setup pydevd server"),
-        ),
-    ],
-)
+@DEBUGGER_PARAMS
 @have_spawn
 def test_disable_debugger_detection_flag(
-    pytester, debugging_module, debugging_set_trace
-):
+    pytester: pytest.Pytester,
+    debugging_module: str,
+    debugging_set_trace: str,
+) -> None:
     p1 = pytester.makepyfile(
         f"""
         import pytest, {debugging_module}
@@ -525,7 +500,7 @@ def test_disable_debugger_detection_flag(
     assert "fail" in result
 
 
-def test_is_debugging(monkeypatch):
+def test_is_debugging(monkeypatch: pytest.MonkeyPatch) -> None:
     import pytest_timeout
 
     assert not pytest_timeout.is_debugging()
@@ -546,32 +521,7 @@ def test_is_debugging(monkeypatch):
     assert pytest_timeout.is_debugging(custom_trace)
 
 
-def test_not_main_thread(pytester):
-    pytest.skip("The 'pytest_timeout.timeout_setup' function no longer exists")
-    pytester.makepyfile(
-        """
-        import threading
-        import pytest_timeout
-
-        current_timeout_setup = pytest_timeout.timeout_setup
-
-        def new_timeout_setup(item):
-            threading.Thread(
-                target=current_timeout_setup, args=(item),
-            ).join()
-
-        pytest_timeout.timeout_setup = new_timeout_setup
-
-        def test_x(): pass
-    """
-    )
-    result = pytester.runpytest_subprocess("--timeout=1")
-    result.stdout.fnmatch_lines(
-        ["timeout: 1.0s", "timeout method:*", "timeout func_only:*"]
-    )
-
-
-def test_plugin_interface(pytester):
+def test_plugin_interface(pytester: pytest.Pytester) -> None:
     pytester.makeconftest(
         """
      import pytest
@@ -607,7 +557,7 @@ def test_plugin_interface(pytester):
     )
 
 
-def test_session_timeout(pytester):
+def test_session_timeout(pytester: pytest.Pytester) -> None:
     # This is designed to timeout during the first test to ensure
     # - the first test still runs to completion
     # - the second test is not started
@@ -634,7 +584,7 @@ def test_session_timeout(pytester):
     result.assert_outcomes(passed=1)
 
 
-def test_ini_session_timeout(pytester):
+def test_ini_session_timeout(pytester: pytest.Pytester) -> None:
     pytester.makepyfile(
         """
         import time
@@ -655,3 +605,133 @@ def test_ini_session_timeout(pytester):
     result = pytester.runpytest_subprocess()
     result.stdout.fnmatch_lines(["*!! session-timeout: 1.0 sec exceeded !!!*"])
     result.assert_outcomes(passed=1)
+
+
+# --- New edge-case tests ---
+
+
+def test_timeout_mark_invalid_method(pytester: pytest.Pytester) -> None:
+    """Test that an invalid method value in a marker raises ValueError."""
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.timeout(1, method="invalid")
+        def test_foo():
+            pass
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    result.stdout.fnmatch_lines(["*ValueError*Invalid method*"])
+
+
+def test_timeout_negative(pytester: pytest.Pytester) -> None:
+    """Test that a negative timeout is treated as no timeout."""
+    pytester.makepyfile(
+        """
+        import time, pytest
+
+        @pytest.mark.timeout(-1)
+        def test_foo():
+            time.sleep(0.1)
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    assert result.ret == 0
+
+
+def test_marker_func_only_with_timeout(pytester: pytest.Pytester) -> None:
+    """Test func_only=True combined with timeout in marker."""
+    pytester.makepyfile(
+        """
+        import time, pytest
+
+        @pytest.fixture
+        def slow():
+            time.sleep(0.5)
+
+        @pytest.mark.timeout(1, func_only=True)
+        def test_foo(slow):
+            pass
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    assert result.ret == 0
+    assert "Timeout" not in result.stdout.str() + result.stderr.str()
+
+
+def test_marker_disable_debugger_detection_keyword(pytester: pytest.Pytester) -> None:
+    """Test that disable_debugger_detection can be set via marker keyword."""
+    pytester.makepyfile(
+        """
+        import time, pytest
+
+        @pytest.mark.timeout(1, disable_debugger_detection=True)
+        def test_foo():
+            time.sleep(0.1)
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    assert result.ret == 0
+
+
+def test_marker_duplicate_timeout_arg(pytester: pytest.Pytester) -> None:
+    """Test that duplicate timeout (positional + keyword) raises TypeError."""
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.timeout(1, timeout=2)
+        def test_foo():
+            pass
+    """
+    )
+    result = pytester.runpytest_subprocess()
+    result.stdout.fnmatch_lines(["*TypeError*Multiple values*"])
+
+
+def test_validate_field_invalid_func_only() -> None:
+    """Test that _validate_field rejects non-bool func_only."""
+    with pytest.raises(ValueError, match="Invalid func_only"):
+        _validate_field("func_only", "not_a_bool", "test")
+
+
+def test_validate_field_invalid_disable_debugger_detection() -> None:
+    """Test that _validate_field rejects non-bool disable_debugger_detection."""
+    with pytest.raises(ValueError, match="Invalid disable_debugger_detection"):
+        _validate_field("disable_debugger_detection", 42, "test")
+
+
+def test_validate_field_invalid_timeout() -> None:
+    """Test that _validate_field rejects non-numeric timeout."""
+    with pytest.raises(ValueError, match="Invalid timeout"):
+        _validate_field("timeout", "not_a_number", "test")
+
+
+def test_validate_field_valid_values() -> None:
+    """Test that _validate_field accepts and converts valid values."""
+    assert _validate_field("timeout", "5", "test") == 5.0
+    assert _validate_field("timeout", 3.14, "test") == 3.14
+    assert _validate_field("method", "signal", "test") == "signal"
+    assert _validate_field("method", "thread", "test") == "thread"
+    assert _validate_field("func_only", True, "test") is True
+    assert _validate_field("disable_debugger_detection", False, "test") is False
+    assert _validate_field("timeout", None, "test") is None
+
+
+def test_validate_field_invalid_method() -> None:
+    """Test that _validate_field rejects invalid method values."""
+    with pytest.raises(ValueError, match="Invalid method"):
+        _validate_field("method", "invalid", "test")
+
+
+def test_debugger_state() -> None:
+    """Test the _DebuggerState class behavior."""
+    import pytest_timeout
+
+    state = pytest_timeout._DebuggerState()
+    assert not state.suppressed
+    state.suppress()
+    assert state.suppressed
+    state.reset()
+    assert not state.suppressed

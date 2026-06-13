@@ -1,0 +1,9 @@
+[
+  {
+    "name": "pytest-timeout-refactor",
+    "query": "对这个pytest-timeout项目进行全面的代码现代化重构，包括将Settings namedtuple改为更现代的dataclass以提升类型安全性和可读性，统一和简化多个分散的validate函数（_validate_timeout、_validate_method等）使其更易于维护，在pytest_timeout.py和test_pytest_timeout.py中全面添加类型注解，重构测试用例减少样板代码并利用pytest parametrize覆盖更多边缘场景比如无效method值、负数timeout、func_only与marker组合等情况，优化CI配置缩短构建时间同时增加对macOS的测试覆盖，将SUPPRESS_TIMEOUT全局变量改为更可控的机制并在pytest_enter_pdb中提供更细粒度的控制，改进timeout_sigalrm和timeout_timer的异常处理和日志输出让调试信息更有条理，以及优化marker解析逻辑的代码结构使其更简洁清晰",
+    "task_type": "refactor-maintenance",
+    "domain": "devtools_test",
+    "language": "python"
+  }
+]

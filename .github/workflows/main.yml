@@ -19,6 +19,19 @@ jobs:
           - v: "3.14"
             tox_env: "py314"
         os: [ubuntu-latest, windows-latest]
+        include:
+          - os: macos-latest
+            python:
+              v: "3.12"
+              tox_env: "py312"
+          - os: macos-latest
+            python:
+              v: "3.14"
+              tox_env: "py314"
+          - os: ubuntu-latest
+            python:
+              v: "pypy3.10"
+              tox_env: "pypy3"
     steps:
       - name: Set Git to use LF
         run: |
@@ -29,10 +42,11 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python.v }}
+          cache: 'pip'
       - name: Install tox
         run: |
           python -m pip install --upgrade pip
           pip install -U setuptools tox
       - name: Test
         run: |
-          tox -e ${{ matrix.python.tox_env }} ${{ matrix.python.pre_releases }}
+          tox -e ${{ matrix.python.tox_env }}

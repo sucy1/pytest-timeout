@@ -1,0 +1,2 @@
+query_name,task_type,domain,language,badpattern,qwen_score,qwen_passrate,claude_score,claude_passrate,diff_pct
+pytest-timeout-refactor,refactor-maintenance,devtools_test,python,None,34.0/50.0,0.680,41.0/50.0,0.820,20.6

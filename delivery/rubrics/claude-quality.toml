@@ -1,0 +1,139 @@
+[[criterion]]
+name = "Settings Dataclass 重构"
+description = "将 Settings namedtuple 转换为更现代的 dataclass，提升类型安全性与可读性。
+  1: 未进行重构，仍使用 namedtuple；
+  2: 改为 dataclass 但缺少类型注解或 frozen 属性；
+  3: 改为 frozen dataclass 带类型注解，使用位置参数或关键字参数构造，但缺少 slots 优化；
+  4: 改为 frozen dataclass 带完整类型注解和默认值，同时保留向后兼容的迭代和索引访问；
+  5: 完美重构，frozen+slots 带完整类型注解，保留完整向后兼容的 __getitem__、__iter__、__len__。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 5
+rationale = "Claude 将 namedtuple 改为 frozen=True 且 slots=True 的 dataclass（pytest_timeout.py:64-82），完整实现了 __getitem__、__iter__、__len__ 方法确保完全向后兼容，所有构造站点使用关键字参数，且通过 _SETTINGS_FIELDS 常量保持字段顺序与索引的一致性。"
+
+[[criterion]]
+name = "验证函数统一化"
+description = "将分散的 _validate_timeout、_validate_method、_validate_func_only、_validate_disable_debugger_detection 合并为统一的验证函数。
+  1: 保持原有 4 个独立验证函数未合并；
+  2: 合并了部分验证函数但仍不完整；
+  3: 合并为一个分派函数，覆盖 timeout/method/func_only/disable_debugger_detection 四个字段，错误消息清晰；
+  4: 在 3 的基础上支持字段扩展性好，来源信息完整；
+  5: 统一验证函数设计优雅，扩展性极佳，错误消息精准。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 4
+rationale = "Claude 同样将 4 个验证函数合并为统一的 _validate_field(field, value, where)（pytest_timeout.py:524-554），覆盖所有字段，错误消息包含来源。实现方式与 Qwen 基本一致，都使用了 if/elif 分派模式。"
+
+[[criterion]]
+name = "类型注解完整性"
+description = "在 pytest_timeout.py 和 test_pytest_timeout.py 中全面添加类型注解。
+  1: 未添加任何类型注解；
+  2: 仅部分函数添加了类型注解；
+  3: 多数函数添加了类型注解但有遗漏或使用 Any 过多；
+  4: 所有函数签名添加类型注解，使用 from __future__ import annotations，类型信息准确；
+  5: 类型注解完整精准，使用 typing 工具精细标注回调类型、生成器类型等复杂场景。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 4
+rationale = "Claude 在所有函数添加了类型注解并启用了 from __future__ import annotations，且 TYPE_CHECKING 块中正确导入了 Generator 用于类型标注（pytest_timeout.py:25-26），相比 Qwen 的空 TYPE_CHECKING 块更准确。"
+
+[[criterion]]
+name = "测试重构与边缘覆盖"
+description = "重构测试用例减少样板代码，利用 pytest parametrize 覆盖更多边缘场景。
+  1: 测试未重构，无新增边缘场景；
+  2: 少量重构但覆盖面不足；
+  3: 提取辅助函数减少样板代码，新增部分边缘场景如无效 method、负数 timeout；
+  4: 有效减少样板代码，系统新增边缘场景包括无效 method、负数 timeout、func_only 组合、非法关键字等；
+  5: 在 4 的基础上测试组织极其清晰，辅助函数可复用性极高，边缘场景覆盖全面。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 4
+rationale = "Claude 移除死代码（已注释的 test_func_fix、永久跳过的 test_not_main_thread），提取 DEBUGGER_PARAMS 常量消除重复 parametrize 装饰器，新增 11 个边缘场景测试包括 _validate_field 单元测试和 _DebuggerState 单元测试，增量式重构不破坏原有测试组织风格。"
+
+[[criterion]]
+name = "CI 配置优化"
+description = "优化 CI 配置缩短构建时间，增加对 macOS 的测试覆盖。
+  1: 未修改 CI 配置；
+  2: 仅增加 macOS 或仅增加缓存；
+  3: 增加了 macOS 覆盖和 pip 缓存；
+  4: 在 3 的基础上增加 concurrency 组、独立的 linting job；
+  5: 全面优化 CI 包括 concurrency 取消冗余构建、pip 缓存、多平台扩展、linting 独立、条件化命令执行。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 3
+rationale = "Claude 在 CI 中增加了 macOS 覆盖（Python 3.12+3.14）和 pip 缓存配置，但未添加 concurrency 组取消冗余构建，未添加独立 linting job，未对 Windows 特有命令做条件化处理，优化范围较 Qwen 小。"
+
+[[criterion]]
+name = "SUPPRESS_TIMEOUT 机制改进"
+description = "将 SUPPRESS_TIMEOUT 全局变量改为更可控的机制，在 pytest_enter_pdb 中提供更细粒度的控制。
+  1: 保持全局变量不变；
+  2: 改为类封装但缺少操作或线程安全；
+  3: 改为类封装，提供 suppress()/reset() 方法，支持 context manager；
+  4: 在 3 的基础上线程安全且提供 __bool__ 协议；
+  5: 设计优雅，线程安全，支持 context manager，同时实现 pytest_leave_pdb 在退出 pdb 后自动恢复超时功能。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 3
+rationale = "Claude 实现了 _DebuggerState 类（pytest_timeout.py:287-309），提供 suppress()/reset() 方法和 suppressed 属性，且实现了 pytest_leave_pdb hook（pytest_timeout.py:310-312）允许退出 pdb 后恢复超时功能，这是一个 Qwen 未做到的改进。但缺少线程锁和 context manager 支持。"
+
+[[criterion]]
+name = "信号处理与异常增强"
+description = "改进 timeout_sigalrm 和 timeout_timer 的异常处理和日志输出，让调试信息更有条理。
+  1: 未改进异常处理；
+  2: 添加了少量日志但对异常逻辑无改善；
+  3: 提取辅助函数，添加日志，异常处理有部分改进；
+  4: 提取干净辅助函数，添加结构化日志，异常处理覆盖所有关键点；
+  5: 异常处理层层保障，日志包含上下文信息，辅助函数设计合理，确保任何异常场景都有输出。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 5
+rationale = "Claude 在 timeout_sigalrm 中使用 try/except 包裹 dump_stacks 操作（pytest_timeout.py:568-576），确保即使终端写入异常 pytest.fail() 仍能正常执行；将 timeout_timer 拆分为 _suspend_and_dump_capture 和 _flush_and_exit 两个辅助函数（pytest_timeout.py:609-637），并分离为 3 个独立 try/except 块，异常处理层次分明极具健壮性。"
+
+[[criterion]]
+name = "Marker 解析逻辑优化"
+description = "优化 marker 解析逻辑的代码结构，使其更简洁清晰。
+  1: 未修改 marker 解析逻辑；
+  2: 仅做轻微调整，结构无改善；
+  3: 使用 frozenset 检查关键字有效性，摆脱冗余 if/elif 链；
+  4: 在 3 的基础上动态从 Settings dataclass 读取字段名，消除手动维护字段列表；
+  5: 解析逻辑极为简洁，0 重复代码，自动同步与 Settings 定义，且能正确处理 disable_debugger_detection 等所有参数。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 4
+rationale = "Claude 使用 frozenset 和 _MARKER_POSITIONAL 常量（pytest_timeout.py:480-485）替代冗长的 if/elif 链和 NOTSET 哨兵变量，使用 dict.get() 简化默认值处理，并且修复了原始 bug（disable_debugger_detection 在 marker kwargs 中未被处理）。但字段名列表仍需手动维护。"
+
+[[criterion]]
+name = "代码可维护性"
+description = "重构后代码的整体可维护性，包括模块化、命名一致性、代码整洁度。
+  1: 重构后代码更混乱难以维护；
+  2: 部分改善但仍有遗留问题；
+  3: 整体可读性提升，模块化合理；
+  4: 代码结构清晰，函数粒度合适，命名一致，变更影响范围可控；
+  5: 代码优雅简洁，极度易维护，所有变更经过测试验证，无退化。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 4
+rationale = "Claude 的代码结构清晰，变更范围适中，不破坏原有项目风格。Settings 增加 slots=True 性能优化，extracted helpers 职责单一。不足之处在于未添加 logging 支持，调试信息仍依赖 print-like 模式。"
+
+[[criterion]]
+name = "向后兼容性"
+description = "重构后的代码是否保持了与原始代码的兼容性，特别是 Settings API 和 pytest-timeout 的扩展接口。
+  1: 严重破坏向后兼容性，Settings 不再支持 tuple-like 访问；
+  2: 部分破坏兼容性但影响有限；
+  3: 主要接口兼容但有少量不兼容变更；
+  4: 几乎完全兼容，仅微小差异；
+  5: 完全兼容，支持所有原有用法包括 Settings 索引/迭代/解包，且新增功能不影响旧接口。"
+type = "likert"
+points = 5
+weight = 1.0
+score = 5
+rationale = "Claude 的 Settings 完整实现了 __getitem__（pytest_timeout.py:73-75）、__iter__（pytest_timeout.py:77-79）和 __len__（pytest_timeout.py:81-82）方法，完全兼容原有 namedtuple 的索引访问、迭代和解包操作，第三方插件无需任何适配即可正常工作。"
